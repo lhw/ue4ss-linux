@@ -699,8 +699,17 @@ namespace RC
                 fprintf(stderr, "[UE4SS] Linux: full mode enabled (MemberVariableLayout.ini + FName constructor resolved).\n");
                 Output::send(STR("Unreal Engine modules ({}):\n"), SigScannerStaticData::m_is_modular ? STR("modular") : STR("non-modular"));
 
+#ifdef __linux__
+                {
+                    bool ok1 = ue4ss_with_crash_recovery([&]() { fire_unreal_init_for_cpp_mods(); });
+                    if (!ok1) { UE4SS_ERR("[UE4SS] fire_unreal_init_for_cpp_mods() crashed, continuing.\n"); }
+                    bool ok2 = ue4ss_with_crash_recovery([&]() { setup_unreal_properties(); });
+                    if (!ok2) { UE4SS_ERR("[UE4SS] setup_unreal_properties() crashed, continuing.\n"); }
+                }
+#else
                 TRY([&] { fire_unreal_init_for_cpp_mods(); });
                 TRY([&] { setup_unreal_properties(); });
+#endif
 
                 UE4SS_DBG("[UE4SS] Linux: full mode post-init done, starting event loop.\n");
                 fprintf(stderr, "[UE4SS] Linux: full mode post-init done, starting event loop.\n");
@@ -3275,11 +3284,41 @@ namespace RC
                 fprintf(stderr, "[UE4SS] Linux: full mode — GUObjectArray has %d elements. Starting mods with UE API support.\n",
                     linux_get_num_elements());
                 TRY([&] { start_cpp_mods(IsInitialStartup::Yes); });
+#ifdef __linux__
+                {
+                    bool ok = ue4ss_with_crash_recovery([&]() { LuaMod::on_program_start(); });
+                    if (!ok)
+                    {
+                        UE4SS_ERR("[UE4SS] LuaMod::on_program_start() crashed, continuing without Lua hooks.\n");
+                    }
+                }
+#else
                 TRY([&] { LuaMod::on_program_start(); });
+#endif
+#ifdef __linux__
+                {
+                    bool ok = ue4ss_with_crash_recovery([&]() { fire_program_start_for_cpp_mods(); });
+                    if (!ok)
+                    {
+                        UE4SS_ERR("[UE4SS] fire_program_start_for_cpp_mods() crashed, continuing.\n");
+                    }
+                }
+#else
                 TRY([&] { fire_program_start_for_cpp_mods(); });
+#endif
 
                 UE4SS_DBG( "[UE4SS] Linux: calling start_lua_mods()...\n");
+#ifdef __linux__
+                {
+                    bool ok = ue4ss_with_crash_recovery([&]() { start_lua_mods(); });
+                    if (!ok)
+                    {
+                        UE4SS_ERR("[UE4SS] start_lua_mods() crashed, continuing without Lua mods.\n");
+                    }
+                }
+#else
                 start_lua_mods();
+#endif
                 UE4SS_DBG( "[UE4SS] Linux: start_lua_mods() done.\n");
             }
             else
@@ -3311,11 +3350,21 @@ namespace RC
             if (settings_manager.General.EnableHotReloadSystem)
             {
 #ifdef HAS_INPUT
-                register_keydown_event(settings_manager.General.HotReloadKey, {Input::ModifierKey::CONTROL}, [&]() {
-                    TRY([&] {
-                        queue_reinstall_mods();
+                UE4SS_DBG( "[UE4SS] Linux: registering hot reload key...\n");
+                {
+                    bool ok = ue4ss_with_crash_recovery([&]() {
+                        register_keydown_event(settings_manager.General.HotReloadKey, {Input::ModifierKey::CONTROL}, [&]() {
+                            TRY([&] {
+                                queue_reinstall_mods();
+                            });
+                        });
                     });
-                });
+                    if (!ok)
+                    {
+                        UE4SS_ERR("[UE4SS] register_keydown_event() crashed, continuing without hot reload.\n");
+                    }
+                }
+                UE4SS_DBG( "[UE4SS] Linux: hot reload key registered.\n");
 #endif
             }
             UE4SS_DBG( "[UE4SS] Linux: Mods loaded.\n");

@@ -4,6 +4,9 @@
 #include <chrono>
 #ifdef __linux__
 #include <setjmp.h>
+// Signal recovery variables for ScanOverrides (defined in UE4SSProgram.cpp, global namespace)
+extern thread_local sigjmp_buf s_scan_jmpbuf;
+extern thread_local bool s_has_scan_jmpbuf;
 #endif
 
 #include <Helpers/Casting.hpp>
@@ -312,10 +315,12 @@ namespace RC::Unreal::UnrealInitializer
     {
         if (!GMalloc)
         {
-            throw std::runtime_error{"UnrealInitializer::PostInitialize: GMalloc is uninitialized."};
+            Output::send<LogLevel::Warning>(STR("Post-initialization: GMalloc is uninitialized, skipping GMalloc-dependent features.\n"));
         }
-
-        Output::send(STR("Post-initialization: GMalloc: {} -> {}\n"), (void*)GMalloc, (void*)*GMalloc);
+        else
+        {
+            Output::send(STR("Post-initialization: GMalloc: {} -> {}\n"), (void*)GMalloc, (void*)*GMalloc);
+        }
 
         // FAssetData was not reflected before 4.17
         // We'll need to manually add FAssetData for every engine version eventually
@@ -602,47 +607,61 @@ namespace RC::Unreal::UnrealInitializer
 
 #ifdef __linux__
         // On Linux, ps_scan and DoScan are skipped (Windows-specific AOB patterns / empty container crash).
-        // Call ScanOverrides directly to resolve functions via dlsym and heuristic scans.
-        // Without this, GUObjectArray and all other addresses remain null and UE4SS enters "limited mode".
+        // Call ScanOverrides directly — these use dlsym + heuristic scans (safe on Linux).
+        // Wrap with scan-level signal recovery so individual failures don't abort init.
         {
             Signatures::ScanResult override_result;
             std::vector<SignatureContainer> empty_containers;
 
             fprintf(stderr, "[UE4SS] ScanGame: calling ScanOverrides directly on Linux...\n");
 
+            // Lambda to call a scan override with signal recovery
+            auto safe_call = [&](auto fn, const char* name) {
+                int sig = sigsetjmp(s_scan_jmpbuf, 1);
+                if (sig != 0)
+                {
+                    fprintf(stderr, "[UE4SS] ScanGame: %s crashed with signal %d, skipping\n", name, sig);
+                    s_has_scan_jmpbuf = false;
+                    return;
+                }
+                s_has_scan_jmpbuf = true;
+                fn(empty_containers, override_result);
+                s_has_scan_jmpbuf = false;
+            };
+
             // First pass overrides
             if (UnrealConfig.ScanOverrides.version_finder)
-                UnrealConfig.ScanOverrides.version_finder(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.version_finder, "version_finder");
             if (UnrealConfig.ScanOverrides.fname_to_string)
-                UnrealConfig.ScanOverrides.fname_to_string(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.fname_to_string, "fname_to_string");
             if (UnrealConfig.ScanOverrides.static_construct_object)
-                UnrealConfig.ScanOverrides.static_construct_object(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.static_construct_object, "static_construct_object");
             if (UnrealConfig.ScanOverrides.gameengine_tick)
-                UnrealConfig.ScanOverrides.gameengine_tick(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.gameengine_tick, "gameengine_tick");
             if (UnrealConfig.ScanOverrides.static_find_object)
-                UnrealConfig.ScanOverrides.static_find_object(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.static_find_object, "static_find_object");
 
             // Second pass overrides
             if (UnrealConfig.ScanOverrides.fname_constructor)
-                UnrealConfig.ScanOverrides.fname_constructor(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.fname_constructor, "fname_constructor");
             if (UnrealConfig.ScanOverrides.guobjectarray)
-                UnrealConfig.ScanOverrides.guobjectarray(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.guobjectarray, "guobjectarray");
             if (UnrealConfig.ScanOverrides.fmemory_free)
-                UnrealConfig.ScanOverrides.fmemory_free(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.fmemory_free, "fmemory_free");
             if (UnrealConfig.ScanOverrides.gnatives)
-                UnrealConfig.ScanOverrides.gnatives(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.gnatives, "gnatives");
             if (UnrealConfig.ScanOverrides.fuobject_hash_tables_get)
-                UnrealConfig.ScanOverrides.fuobject_hash_tables_get(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.fuobject_hash_tables_get, "fuobject_hash_tables_get");
             if (UnrealConfig.ScanOverrides.console_manager_singleton)
-                UnrealConfig.ScanOverrides.console_manager_singleton(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.console_manager_singleton, "console_manager_singleton");
             if (UnrealConfig.ScanOverrides.process_local_script_function)
-                UnrealConfig.ScanOverrides.process_local_script_function(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.process_local_script_function, "process_local_script_function");
             if (UnrealConfig.ScanOverrides.process_internal)
-                UnrealConfig.ScanOverrides.process_internal(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.process_internal, "process_internal");
             if (UnrealConfig.ScanOverrides.call_function_by_name_with_arguments)
-                UnrealConfig.ScanOverrides.call_function_by_name_with_arguments(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.call_function_by_name_with_arguments, "call_function_by_name_with_arguments");
             if (UnrealConfig.ScanOverrides.process_event)
-                UnrealConfig.ScanOverrides.process_event(empty_containers, override_result);
+                safe_call(UnrealConfig.ScanOverrides.process_event, "process_event");
 
             for (const auto& msg : override_result.SuccessMessage)
             {
